@@ -641,6 +641,14 @@ bool SpeechToText::get_flash_attn() {
 	return flash_attn;
 }
 
+void SpeechToText::set_n_threads(int p_threads) {
+	n_threads = p_threads < 0 ? 0 : p_threads;
+}
+
+int SpeechToText::get_n_threads() {
+	return n_threads;
+}
+
 SpeechToText::~SpeechToText() {
 	whisper_free(context_instance);
 	context_instance = nullptr;
@@ -748,6 +756,9 @@ Array SpeechToText::transcribe(PackedFloat32Array buffer, String initial_prompt,
 	whisper_params.entropy_thold = _get_entropy_threshold();
 	whisper_params.temperature_inc = 0.0f;
 	whisper_params.initial_prompt = initial_prompt_utf8.get_data();
+	if (n_threads > 0) {
+		whisper_params.n_threads = n_threads;
+	}
 
 	PackedFloat32Array filtered_buffer;
 	const float *samples = buffer.ptr();
@@ -822,6 +833,8 @@ void SpeechToText::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_token_timestamps", "enable"), &SpeechToText::set_token_timestamps);
 	ClassDB::bind_method(D_METHOD("get_flash_attn"), &SpeechToText::get_flash_attn);
 	ClassDB::bind_method(D_METHOD("set_flash_attn", "enable"), &SpeechToText::set_flash_attn);
+	ClassDB::bind_method(D_METHOD("get_n_threads"), &SpeechToText::get_n_threads);
+	ClassDB::bind_method(D_METHOD("set_n_threads", "threads"), &SpeechToText::set_n_threads);
 	ClassDB::bind_method(D_METHOD("get_last_error"), &SpeechToText::get_last_error);
 	ClassDB::bind_method(D_METHOD("clear_last_error"), &SpeechToText::clear_last_error);
 	ClassDB::bind_method(D_METHOD("transcribe", "buffer", "initial_prompt", "audio_ctx"), &SpeechToText::transcribe);
@@ -952,4 +965,5 @@ void SpeechToText::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "vad_samples_overlap", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"), "set_vad_samples_overlap", "get_vad_samples_overlap");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "token_timestamps"), "set_token_timestamps", "get_token_timestamps");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "flash_attn"), "set_flash_attn", "get_flash_attn");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "n_threads", PROPERTY_HINT_RANGE, "0,64"), "set_n_threads", "get_n_threads");
 }

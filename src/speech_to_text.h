@@ -146,6 +146,8 @@ private:
 	float vad_samples_overlap = 0.1f;
 	bool token_timestamps = true;
 	bool flash_attn = true;
+	// Threads for one transcription; 0 — whisper.cpp default, min(4, hardware threads).
+	int n_threads = 0;
 	String last_error;
 	int last_reported_resample_rate = -1;
 
@@ -203,6 +205,8 @@ public:
 	_FORCE_INLINE_ bool get_token_timestamps() const { return token_timestamps; }
 	void set_flash_attn(bool p_enable);
 	bool get_flash_attn();
+	void set_n_threads(int p_threads);
+	int get_n_threads();
 	_FORCE_INLINE_ String get_last_error() const { return last_error; }
 	_FORCE_INLINE_ void clear_last_error() { last_error = ""; }
 	SpeechToText();

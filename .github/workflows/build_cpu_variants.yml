@@ -118,9 +118,12 @@ jobs:
         run: |
           "$GODOT" --headless --path ci/bench --import > import.log 2>&1 || true
           cat ci/bench/.godot/extension_list.cfg
-          "$GODOT" --headless --path ci/bench -s bench.gd -- --runs=3 --ctx=0 2>&1 | tee bench_best.log
+          "$GODOT" --headless --path ci/bench -s bench.gd -- --runs=1 --ctx=0 2>&1 | tee bench_best.log
           grep -q "\[BENCH\] worst" bench_best.log
           grep -q "AVX2 = 1" bench_best.log
+          # as in the game (Keep It Down: audio_ctx 512), default threads and all runner threads
+          "$GODOT" --headless --path ci/bench -s bench.gd -- --runs=3 --ctx=512 2>&1 | tee -a bench_best.log
+          "$GODOT" --headless --path ci/bench -s bench.gd -- --runs=3 --ctx=512 --threads=4 2>&1 | tee -a bench_best.log
 
       - name: Bench — only x64 (no SIMD), as on a CPU without SSE4.2/AVX
         shell: bash
@@ -130,7 +133,7 @@ jobs:
             case "$f" in *ggml-cpu-x64*) ;; *) mv "$f" hidden/ ;; esac
           done
           ls ci/bench/addons/godot_whisper/bin
-          "$GODOT" --headless --path ci/bench -s bench.gd -- --runs=1 --ctx=0 2>&1 | tee bench_x64.log
+          "$GODOT" --headless --path ci/bench -s bench.gd -- --runs=1 --ctx=512 2>&1 | tee bench_x64.log
           grep -q "\[BENCH\] worst" bench_x64.log
           mv hidden/* ci/bench/addons/godot_whisper/bin/
 
