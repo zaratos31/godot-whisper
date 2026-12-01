@@ -1,0 +1,145 @@
+name: Build desktop with CPU variants
+# Windows and Linux x86_64 builds where whisper.cpp is built by its own CMake with
+# GGML_BACKEND_DL + GGML_CPU_ALL_VARIANTS: one ggml-cpu-<level> module per CPU level, the best
+# one is picked at runtime by cpuid (see SConstruct, ggml_dl, and register_types.cpp).
+# Then a bench in Godot 4.7.1 on the runner: all variants, and only the x64 (no SIMD) fallback.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [simd-variants]
+
+env:
+  GODOT_VERSION: "4.7.1"
+  MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            os: windows-latest
+          - platform: linux
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Python and SCons
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install SCons
+        run: python -m pip install scons
+
+      - name: Build whisper.cpp with CPU variants
+        shell: bash
+        run: |
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            EXTRA="-A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW"
+          else
+            EXTRA="-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_RPATH=\$ORIGIN -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON"
+          fi
+          cmake -S thirdparty/whisper.cpp -B build-whisper $EXTRA \
+            -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF \
+            -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF \
+            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF \
+            -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/whisper-dl"
+          cmake --build build-whisper --config Release -j 4
+          cmake --install build-whisper --config Release
+          ls -R whisper-dl/bin whisper-dl/lib | head -60
+
+      - name: Build extension
+        shell: bash
+        run: |
+          scons platform=${{ matrix.platform }} arch=x86_64 target=template_release \
+            ggml_dl="${{ github.workspace }}/whisper-dl" -j 4
+
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p out/bin
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            cp bin/addons/godot_whisper/bin/libgodot_whisper.windows.template_release.x86_64.dll out/bin/
+            cp whisper-dl/bin/*.dll out/bin/
+          else
+            EXT=bin/addons/godot_whisper/bin/libgodot_whisper.linux.template_release.x86_64.so
+            cp "$EXT" out/bin/
+            # what the extension and ggml need, under their soname (symlinks resolved)
+            for lib in "$EXT" whisper-dl/lib/libwhisper.so whisper-dl/lib/libggml.so; do
+              for need in $(readelf -d "$lib" | sed -n 's/.*Shared library: \[\(lib\(whisper\|ggml\)[^]]*\)\].*/\1/p'); do
+                cp -L "whisper-dl/lib/$need" out/bin/
+              done
+            done
+            cp whisper-dl/bin/libggml-cpu-*.so out/bin/ 2>/dev/null || cp whisper-dl/lib/libggml-cpu-*.so out/bin/
+            for f in out/bin/*.so*; do echo "== $f"; readelf -d "$f" | grep -E "NEEDED|RUNPATH|RPATH|SONAME" || true; done
+          fi
+          ls -la out/bin
+
+      - name: Bench project
+        shell: bash
+        run: |
+          mkdir -p ci/bench/addons/godot_whisper
+          cp -R out/bin ci/bench/addons/godot_whisper/
+          cat > ci/bench/addons/godot_whisper/godot_whisper.gdextension <<'EOF'
+          [configuration]
+
+          entry_symbol = "godot_whisper_library_init"
+          compatibility_minimum = 4.2
+
+          [libraries]
+
+          windows.debug.x86_64 = "bin/libgodot_whisper.windows.template_release.x86_64.dll"
+          windows.release.x86_64 = "bin/libgodot_whisper.windows.template_release.x86_64.dll"
+          linux.debug.x86_64 = "bin/libgodot_whisper.linux.template_release.x86_64.so"
+          linux.release.x86_64 = "bin/libgodot_whisper.linux.template_release.x86_64.so"
+          EOF
+          cp thirdparty/whisper.cpp/samples/jfk.wav ci/bench/
+          curl -sSL -o ci/bench/model.bin "$MODEL_URL"
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            curl -sSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_win64.exe.zip"
+            unzip -q godot.zip -d godot
+            echo "GODOT=$PWD/godot/Godot_v${GODOT_VERSION}-stable_win64_console.exe" >> "$GITHUB_ENV"
+          else
+            curl -sSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+            unzip -q godot.zip -d godot
+            chmod +x godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64
+            echo "GODOT=$PWD/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
+          fi
+
+      - name: Bench — best variant for this CPU
+        shell: bash
+        run: |
+          "$GODOT" --headless --path ci/bench --import > import.log 2>&1 || true
+          cat ci/bench/.godot/extension_list.cfg
+          "$GODOT" --headless --path ci/bench -s bench.gd -- --runs=3 --ctx=0 2>&1 | tee bench_best.log
+          grep -q "\[BENCH\] worst" bench_best.log
+          grep -q "AVX2 = 1" bench_best.log
+
+      - name: Bench — only x64 (no SIMD), as on a CPU without SSE4.2/AVX
+        shell: bash
+        run: |
+          mkdir -p hidden
+          for f in ci/bench/addons/godot_whisper/bin/*ggml-cpu-*; do
+            case "$f" in *ggml-cpu-x64*) ;; *) mv "$f" hidden/ ;; esac
+          done
+          ls ci/bench/addons/godot_whisper/bin
+          "$GODOT" --headless --path ci/bench -s bench.gd -- --runs=1 --ctx=0 2>&1 | tee bench_x64.log
+          grep -q "\[BENCH\] worst" bench_x64.log
+          mv hidden/* ci/bench/addons/godot_whisper/bin/
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot_whisper-cpu-variants-${{ matrix.platform }}-x86_64
+          path: |
+            out/bin/**
+            bench_best.log
+            bench_x64.log
+          if-no-files-found: error

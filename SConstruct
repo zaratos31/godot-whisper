@@ -48,6 +48,16 @@ metal_dir   = ggml_src + "/ggml-metal"
 blas_dir    = ggml_src + "/ggml-blas"
 opencl_dir  = ggml_src + "/ggml-opencl"
 
+# ── Prebuilt whisper.cpp with CPU variants (ggml_dl=<install prefix>) ───────
+# Desktop x86_64 (windows, linux): whisper.cpp built by its own CMake with
+#   -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF
+# gives whisper + ggml + ggml-base and one ggml-cpu-<variant> module per CPU level
+# (x64, sse42, sandybridge, haswell, skylakex, …). The extension links whisper/ggml/ggml-base
+# and at startup ggml loads the best ggml-cpu-* for this CPU (cpuid score), see
+# register_types.cpp. Without it every desktop build has to target the lowest CPU and
+# runs scalar (no AVX2/FMA/F16C): ~40x slower transcription.
+ggml_dl = ARGUMENTS.get("ggml_dl", os.environ.get("GGML_DL", ""))
+
 # ── Global defines ────────────────────────────────────────────────────────────
 env.Append(
     CPPDEFINES=[
@@ -56,17 +66,24 @@ env.Append(
         "VERSION=",
         "CPU_CLIPS_POSITIVE=0",
         "CPU_CLIPS_NEGATIVE=0",
-        "WHISPER_BUILD",
-        "GGML_BUILD",
-        "GGML_USE_CPU",
         "_GNU_SOURCE",
         "WHISPER_SHARED",
         "GGML_SHARED",
-        'GGML_VERSION=\\"0.9.8\\"',
-        'GGML_COMMIT=\\"v1.8.4\\"',
-        'WHISPER_VERSION=\\"1.8.4\\"',
     ]
 )
+if ggml_dl:
+    env.Append(CPPDEFINES=["GODOT_WHISPER_GGML_DL"])
+else:
+    env.Append(
+        CPPDEFINES=[
+            "WHISPER_BUILD",
+            "GGML_BUILD",
+            "GGML_USE_CPU",
+            'GGML_VERSION=\\"0.9.8\\"',
+            'GGML_COMMIT=\\"v1.8.4\\"',
+            'WHISPER_VERSION=\\"1.8.4\\"',
+        ]
+    )
 
 # ── Include paths ─────────────────────────────────────────────────────────────
 # "thirdparty" is first so #include <whisper.cpp/include/whisper.h> works,
@@ -86,6 +103,22 @@ sources = [Glob("src/*.cpp")]
 
 # ── libsamplerate ─────────────────────────────────────────────────────────────
 sources.extend([Glob("thirdparty/libsamplerate/src/*.c")])
+
+if ggml_dl:
+    # Only the binding and libsamplerate are compiled here; whisper/ggml come prebuilt.
+    env.Append(LIBPATH=[os.path.join(ggml_dl, "lib")])
+    env.Append(LIBS=["whisper", "ggml", "ggml-base"])
+    if env["platform"] == "linux":
+        # find libwhisper/libggml* next to the extension (and in exported games, next to it too)
+        env.Append(LINKFLAGS=["-Wl,-rpath,'$$ORIGIN'"])
+    elif env["platform"] == "macos":
+        env.Append(LINKFLAGS=["-Wl,-rpath,@loader_path"])
+    library = env.SharedLibrary(
+        "bin/addons/godot_whisper/bin/libgodot_whisper{}{}".format(env["suffix"], env["SHLIBSUFFIX"]),
+        source=sources,
+    )
+    Default(library)
+    Return()
 
 # ── ggml core (platform-independent) ─────────────────────────────────────────
 # ggml.c and ggml.cpp share the same base name → SCons would produce the same

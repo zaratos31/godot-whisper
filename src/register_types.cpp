@@ -6,7 +6,12 @@
 
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
+
+#ifdef GODOT_WHISPER_GGML_DL
+#include <ggml-backend.h>
+#endif
 
 static Ref<ResourceFormatLoaderWhisper> whisper_loader;
 
@@ -50,6 +55,32 @@ void whisper_callback(enum ggml_log_level level, const char *text, void *user_da
 	}
 }
 
+#ifdef GODOT_WHISPER_GGML_DL
+// whisper.cpp built with GGML_BACKEND_DL: the CPU backend is a module, one per CPU level
+// (ggml-cpu-x64, -sse42, -haswell, …) next to this library. ggml loads the one with the best
+// score for this CPU. ggml only looks next to the executable by default, so pass our own folder
+// (in the editor it is addons/godot_whisper/bin, in an exported game — next to the executable).
+static void load_ggml_backends() {
+	String path;
+	internal::gdextension_interface_get_library_path(internal::library, path._native_ptr());
+	String dir = path.get_base_dir();
+	if (dir.begins_with("res://") || dir.begins_with("user://")) {
+		dir = ProjectSettings::get_singleton()->globalize_path(dir);
+	}
+	ggml_backend_load_all_from_path(dir.utf8().get_data());
+	if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+		ggml_backend_load_all(); // next to the executable, current directory
+	}
+	ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+	if (cpu == nullptr) {
+		ERR_PRINT("godot_whisper: no ggml CPU backend (ggml-cpu-*) found in " + dir);
+		return;
+	}
+	ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(cpu);
+	UtilityFunctions::print("godot_whisper: ggml CPU backend ", String(ggml_backend_reg_name(reg)), " from ", dir);
+}
+#endif
+
 void initialize_whisper_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
@@ -58,6 +89,10 @@ void initialize_whisper_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(WhisperResource);
 	GDREGISTER_CLASS(ResourceFormatLoaderWhisper);
 	whisper_log_set(whisper_callback, nullptr);
+#ifdef GODOT_WHISPER_GGML_DL
+	ggml_log_set(whisper_callback, nullptr);
+	load_ggml_backends();
+#endif
 
 	whisper_loader.instantiate();
 	ResourceLoader::get_singleton()->add_resource_format_loader(whisper_loader);

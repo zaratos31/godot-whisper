@@ -1,0 +1,10 @@
+; Minimal project to load the godot_whisper extension in CI and time a transcription.
+config_version=5
+
+[application]
+
+config/name="godot_whisper bench"
+
+[audio]
+
+input/transcribe/use_gpu=false
